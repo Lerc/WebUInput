@@ -1,0 +1,13 @@
+[project]
+name = "websocket-uinput"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "aiohttp>=3.13.3",
+    "evdev>=1.9.2",
+    "websockets>=16.0",
+]
+[project.scripts]
+main = "main:main"

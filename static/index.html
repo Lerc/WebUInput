@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>WS → uinput (Python/aiohttp)</title>
+  <style>
+    :root{
+      font-family: system-ui, sans-serif;
+      --gap: 12px;
+
+      /* Keyboard sizing: keep aspect ratio; height computed from width */
+      --kbd-aspect: 3.8; /* width/height, tune if you change layout density */
+      --kbd-w: 100vw;
+      --kbd-h: calc(var(--kbd-w) / var(--kbd-aspect));
+
+      /* Button row height */
+      --btn-h: 46px;
+
+      --topPanel-h: calc(100vh - var(--kbd-h));
+      /* Touchpad size: 3:2 rect in top-right. Clamp to keep usable on phone/desktop. */
+      /*--pad-w: clamp(240px, 36vw, 520px); */
+      /*--pad-h: calc(var(--pad-w) * 2 / 3); /* 3:2 => h = w * 2/3 */
+      --pad-h: calc(var(--topPanel-h) - var(--btn-h));
+      --pad-w: calc(var(--pad-h) * 3 / 2);
+      --panel-bg: #1b1b1b;
+      --panel-bd: #2a2a2a;
+
+      --touchpad_buttons-h: clamp(0px, calc( var(--btn-h)  - 11vh)), var(--btn-h)
+    }
+
+    body{
+      margin: 0;
+      background: #111;
+      color: #eee;
+      overflow: hidden;
+    }
+
+    /* Main "screen" area above the keyboard */
+    #topPanel{
+      position: absolute;
+      left: 0; top: 0;
+      width: 100vw;
+      height: var(--topPanel-h);
+    }
+
+    /* Touchpad stack: top-right, touchpad then buttons row.
+       Bottom of button row aligns to top of keyboard (screen bottom). */
+    #touchStack{
+      position: absolute;
+      right: var(--gap);
+      bottom: 0px;
+      width: var(--pad-w);
+      display: grid;
+      grid-template-rows:  var(--pad-h) var(--touchpad_buttons-h);
+      gap: var(--gap);
+      pointer-events: auto;
+      height:100%
+    }
+
+    #pad{
+      width: 100%;
+      height: var(--pad-h);
+      border-radius: 14px;
+      background: radial-gradient(circle at 50% 50%, #aba3a3, #151515);
+      border: 1px solid #FFF8;
+      touch-action: none;
+      user-select: none;
+      position: relative;
+      overflow: hidden;
+    }
+    #pad::after{
+      content: "touchpad";
+      position: absolute;
+      left: 10px; top: 10px;
+      font-size: 12px;
+      opacity: .45;
+      color: #fff;
+      mix-blend-mode: screen;
+    }
+
+    #btnRow{
+      height: var(--btn-h);
+      display: flex;
+      align-items: stretch;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    button.key{
+      appearance: none;
+      border: 1px solid #333;
+      background: #222;
+      color: #eee;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 14px;
+      line-height: 1;
+      touch-action: manipulation;
+      user-select: none;
+      min-width: 38px;
+    }
+    button.key:active { background: #2b2b2b; }
+
+    /* Buttons in the row: left edge, center, right edge relative to touchpad */
+    .btnL{ flex: 0 0 auto; min-width: 84px; }
+    .btnM{ flex: 0 0 auto; min-width: 84px; margin-left: auto; margin-right: auto; }
+    .btnR{ flex: 0 0 auto; min-width: 84px; }
+
+    .kbd-row.mousebuttons button.key {
+      background:#99f8;      
+    }
+
+    .kbd-row.mousebuttons {
+          display:none;
+    }
+    /* Top-left remaining content */
+    #content{
+      position: absolute;
+      left: var(--gap);
+      top: var(--gap);
+      right: calc(var(--pad-w) + var(--gap) * 2);
+      bottom: var(--gap);
+      display: flex;
+      grid-auto-rows: min-content;
+      gap: var(--gap);
+      overflow: auto;
+      padding-right: 4px;
+    }
+
+    .panel{
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-bd);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .row{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .status{ font-size: 14px; opacity: .9; }
+    .small{ font-size: 12px; opacity: .75; }
+
+    #media_keys .key {
+      font-size:10vh;
+    }
+    /* Keyboard pinned to bottom; scales to width with fixed aspect ratio */
+    #keyboard{
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      width: var(--kbd-w);
+      height: var(--kbd-h);
+      box-sizing: border-box;
+      padding: 10px 10px calc(10px + env(safe-area-inset-bottom));
+      background: #0f0f0f;
+      border-top: 1px solid #2a2a2a;
+      display: grid;
+      gap: 6px;
+      overflow: hidden;
+      touch-action: manipulation;
+      user-select: none;
+    }
+
+
+    .kbd-row{
+      display: flex;
+      gap: 6px;
+      flex-wrap: nowrap;
+      justify-content: center;
+    }
+
+    .kbd-row.mousebuttons {
+      width:var(--pad-w)
+    }
+
+    /* Make keys scale with keyboard height */
+    #keyboard button.key{
+      padding: 0;
+      height: calc((var(--kbd-h) - 10px*2 - 6px*4) / 5); /* 5 rows, 4 gaps */
+      min-width: 0;
+      width: 0; /* will be set by flex rules below */
+      font-size: clamp(11px, calc(var(--kbd-h) / 18), 16px);
+      border-radius: 10px;
+    }
+
+    /* Width weighting: normal vs wide vs xwide */
+    #keyboard button.key{ flex: 1 1 0; }
+    #keyboard button.key.midwide{ flex: 1.5 1 0; }
+    #keyboard button.key.wide{ flex: 2.1 1 0; }
+    #keyboard button.key.xwide{ flex: 3.0 1 0; }
+    #keyboard button.key.bar{ flex: 8.2 1 0; }
+    
+    #keyboard button.key.backspace{ flex: 3.0 1 0; }
+    
+
+    #fullscreen {
+      z-index: 1;
+      width:4vh;
+      height:4vh;
+      font-size:3vh;
+      position:absolute;
+      left:0px;
+      top:0px;
+    }
+
+    #keyboard .onlyVisibleWhenSqueezed{display:none}
+
+    @media (height <= 800px) {
+      :root{
+        --pad-h: var(--topPanel-h);
+      }
+      #keyboard button.key.backspace{ flex: 1.5 1 0; }
+      #keyboard .onlyVisibleWhenSqueezed{ display:flex}
+      #touchStack #btnRow {display:none}
+
+    }
+    
+  </style>
+</head>
+
+<body>
+  <button id="fullscreen" onclick="toggleFullScreen('#main')">⛶</button>
+  <div id=main>
+
+  <div id="topPanel">
+    <div id="touchStack">
+      <div id="pad"></div>
+      <div id="btnRow">
+        <button class="key mousebutton btnL" data-btn="BTN_LEFT">Left</button>
+        <button class="key mousebutton btnM" data-btn="BTN_MIDDLE">Middle</button>
+        <button class="key mousebutton btnR" data-btn="BTN_RIGHT">Right</button>
+      </div>
+    </div>
+
+    <div id="content">
+      <div class="panel">
+        <div class="row">
+          <div class="status">Status: <span id="st">connecting…</span></div>
+          <div class="small" id="hint"></div>
+        </div>
+      </div>
+
+      <div id="media_keys"> </div> 
+    </div>
+
+  </div>
+  <div id="keyboard"></div>
+</div>
+  
+
+<script>
+
+function toggleFullScreen(selector) {
+  if (!document.fullscreenElement) {
+    // If the document is not in full screen mode
+    // make the video full screen
+    document.querySelector(selector).requestFullscreen();
+    screen.orientation.lock("landscape-primary");
+  } else {
+    // Otherwise exit the full screen
+    document.exitFullscreen?.();
+  }
+}
+
+const stEl = document.getElementById("st");
+const hintEl = document.getElementById("hint");
+
+async function connectToBridge({ standDown = 30000 } = {}) {
+  if (!connectToBridge._state) {
+    connectToBridge._state = {
+      ws: null,
+      connecting: null,   // Promise while connecting
+      lastAttempt: 0,
+      retryTimer: 0,
+    };
+  }
+
+  const S = connectToBridge._state;
+
+  // If already open, return immediately
+  if (S.ws && S.ws.readyState === WebSocket.OPEN) {
+    return S.ws;
+  }
+
+  // If a connection attempt is already in progress, await it
+  if (S.connecting) {
+    return S.connecting;
+  }
+
+  const now = Date.now();
+  const elapsed = now - S.lastAttempt;
+
+  // Respect standDown
+  if (elapsed < standDown) {
+    const wait = standDown - elapsed;
+    await new Promise(r => setTimeout(r, wait));
+  }
+
+  S.lastAttempt = Date.now();
+  stEl.textContent = "Connecting....";
+
+  const token = new URLSearchParams(location.search).get("token");
+  const wsUrl = (() => {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const base = `${proto}//${location.host}/ws`;
+    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+  })();
+
+  // Create and track the connection attempt
+  S.connecting = new Promise((resolve) => {
+    const ws = new WebSocket(wsUrl);
+    S.ws = ws;
+
+    ws.addEventListener("open", () => {
+      stEl.textContent = "connected";
+      S.connecting = null;
+      resolve(ws);
+    });
+
+    ws.addEventListener("close", () => {
+      stEl.textContent = "disconnected";
+      if (S.ws === ws) S.ws = null;
+      S.connecting = null;
+
+      // Schedule a retry (but don’t spam)
+      if (!S.retryTimer) {
+        S.retryTimer = setTimeout(() => {
+          S.retryTimer = 0;
+          if (!S.ws) connectToBridge({ standDown });
+        }, standDown);
+      }
+    });
+
+    ws.addEventListener("error", () => {
+      stEl.textContent = "error";
+      try { ws.close(); } catch {}
+    });
+
+    hintEl.textContent = `ws: ${wsUrl}`;
+  });
+
+  return S.connecting;
+}
+
+(() => {
+  async function send(obj) {
+    const ws = await connectToBridge({ standDown: 30000 });
+      if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(obj));
+    }
+  }
+
+  // Mouse buttons
+  for (const b of document.querySelectorAll("[data-btn]")) {
+    const code = b.getAttribute("data-btn");
+    const down = (e) => { e.preventDefault(); send({t:"btn", code, v:1}); };
+    const up = (e) => { e.preventDefault(); send({t:"btn", code, v:0}); };
+    b.addEventListener("pointerdown", down);
+    b.addEventListener("pointerup", up);
+    b.addEventListener("pointercancel", up);
+    b.addEventListener("pointerleave", (e) => { if (e.buttons) up(e); });
+  }
+
+  // Touchpad (relative)
+  const pad = document.getElementById("pad");
+  let last = null;
+  let moved = 0;
+  const SENS = 2.2;
+
+  pad.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    pad.setPointerCapture(e.pointerId);
+    last = { x: e.clientX, y: e.clientY };
+    moved = 0;
+  });
+
+  pad.addEventListener("pointermove", (e) => {
+    if (!last) return;
+    e.preventDefault();
+    const dx = (e.clientX - last.x) * SENS;
+    const dy = (e.clientY - last.y) * SENS;
+    last = { x: e.clientX, y: e.clientY };
+    const ix = dx | 0, iy = dy | 0;
+    moved += Math.abs(ix) + Math.abs(iy);
+    if (ix || iy) send({t:"rel", dx: ix, dy: iy});
+  });
+
+  function endPad(e) {
+    if (!last) return;
+    e.preventDefault();
+    last = null;
+    if (moved < 8) {
+      send({t:"btn", code:"BTN_LEFT", v:1});
+      setTimeout(() => send({t:"btn", code:"BTN_LEFT", v:0}), 20);
+    }
+  }
+  pad.addEventListener("pointerup", endPad);
+  pad.addEventListener("pointercancel", endPad);
+
+  // On-screen keyboard layout
+  const LAYOUT = [
+    ["Esc|KEY_ESC", "1|KEY_1", "2|KEY_2", "3|KEY_3", "4|KEY_4", "5|KEY_5", "6|KEY_6", "7|KEY_7", "8|KEY_8", "9|KEY_9", "0|KEY_0", "-|KEY_MINUS", "=|KEY_EQUAL", "Back|KEY_BACKSPACE|backspace"],
+    ["Tab|KEY_TAB|midwide", "Q|KEY_Q", "W|KEY_W", "E|KEY_E", "R|KEY_R", "T|KEY_T", "Y|KEY_Y", "U|KEY_U", "I|KEY_I", "O|KEY_O", "P|KEY_P", "[|KEY_LEFTBRACE", "]|KEY_RIGHTBRACE", "\\|KEY_BACKSLASH|wide"],
+    ["Caps|KEY_CAPSLOCK|wide", "A|KEY_A", "S|KEY_S", "D|KEY_D", "F|KEY_F", "G|KEY_G", "H|KEY_H", "J|KEY_J", "K|KEY_K", "L|KEY_L", ";|KEY_SEMICOLON", "'|KEY_APOSTROPHE", "Enter|KEY_ENTER|xwide"],
+    ["Shift|KEY_LEFTSHIFT|xwide", "Z|KEY_Z", "X|KEY_X", "C|KEY_C", "V|KEY_V", "B|KEY_B", "N|KEY_N", "M|KEY_M", ",|KEY_COMMA", ".|KEY_DOT", "/|KEY_SLASH", "↑|KEY_UP", "Shift|KEY_RIGHTSHIFT|wide"],
+    ["Ctrl|KEY_LEFTCTRL", "Alt|KEY_LEFTALT", "Space|KEY_SPACE|bar", "Alt|KEY_RIGHTALT", "Ctrl|KEY_RIGHTCTRL",
+     "←|KEY_LEFT", "↓|KEY_DOWN", "→|KEY_RIGHT","🍄|KEY_PLAYPAUSE"]
+  ];
+  
+  const MEDIA_LAYOUT = [ 
+    ["🔇|KEY_MUTE","🔉|KEY_VOLUMEDOWN","🔊|KEY_VOLUMEUP"],
+    ["🖵|KEY_ZOOM","⎓|KEY_SUBTITLE","𐦖|KEY_LANGUAGE","⎘|KEY_CYCLEWINDOWS"]    
+  ]
+
+  function makeKey(label, code, cls) {
+      const btn = document.createElement("button");
+      btn.className = "key" + (cls ? " " + cls : "");
+      btn.textContent = label;
+      const kind = code.startsWith("BTN_") ? "btn" : "key";
+      const down = (e) => { e.preventDefault(); send({t:kind, code, v:1}); };
+      const up   = (e) => { e.preventDefault(); send({t:kind, code, v:0}); };
+
+      btn.addEventListener("pointerdown", down);
+      btn.addEventListener("pointerup", up);
+      btn.addEventListener("pointercancel", up);
+      btn.addEventListener("pointerleave", (e) => { if (e.buttons) up(e); });
+  
+      return btn;
+  }
+  const kbd = document.querySelector("#keyboard");
+  for (const row of LAYOUT) {
+    const rowEl = document.createElement("div");
+    rowEl.className = "kbd-row";
+    for (const spec of row) {
+      const btn=makeKey(...spec.split("|"));
+      rowEl.appendChild(btn);
+    }
+    kbd.appendChild(rowEl);
+  }
+
+  const extra = document.querySelector("#media_keys");
+  for (const row of MEDIA_LAYOUT) {
+    const rowEl = document.createElement("div");
+    rowEl.className = "kbd-row";
+    for (const spec of row) {
+      const btn=makeKey(...spec.split("|"));
+      rowEl.appendChild(btn);
+    }
+    extra.appendChild(rowEl);
+  }
+  
+  {
+    const topRow=kbd.querySelector(".kbd-row");
+    const rowEl = document.createElement("div");
+    rowEl.className = "kbd-row onlyVisibleWhenSqueezed mousebuttons";
+    for (const spec of ["Left|BTN_LEFT","Middle|BTN_MIDDLE","Right|BTN_RIGHT"]) {
+      console.log({spec})
+
+      const btn=makeKey(...spec.split("|"));
+      btn.classList.add('mousebutton');
+      rowEl.appendChild(btn);
+    }
+    topRow.appendChild(rowEl)
+  }
+  connectToBridge({ standDown: 30000 });
+
+})();
+</script>
+</body>
+</html>
